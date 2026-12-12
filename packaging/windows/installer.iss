@@ -107,8 +107,8 @@ begin
     begin
       Answer := MsgBox(
         'Remove Pluto''s data as well?' + #13#10#13#10 +
-        'This deletes your task history, audit log, memory and settings from:' +
-        #13#10 + DataDir + #13#10#13#10 +
+        'This deletes your task history, audit log, memory and settings from:' + #13#10 +
+        DataDir + #13#10#13#10 +
         'Your Claude API key is stored in the Windows Credential Manager and ' +
         'is removed separately — see the documentation.' + #13#10#13#10 +
         'Choose No to keep your data for a future reinstall.',
