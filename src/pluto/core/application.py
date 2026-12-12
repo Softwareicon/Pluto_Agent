@@ -12,10 +12,11 @@ import sys
 import threading
 from typing import Any
 
+from pluto.agent.assistant import Assistant, AssistantEvents
 from pluto.agent.orchestrator import ExecutionEvents, TaskOrchestrator
 from pluto.ai.client import ClaudeClient
 from pluto.ai.planner import Planner
-from pluto.ai.prompts import build_system_prompt
+from pluto.ai.prompts import ASSISTANT_PROMPT, build_system_prompt
 from pluto.automation.browser import BrowserSession, DomainPolicy, build_browser_tools
 from pluto.automation.windows import (
     IS_WINDOWS,
@@ -41,6 +42,7 @@ from pluto.security.secrets import CredentialStore
 from pluto.tools.files import build_file_tools
 from pluto.tools.registry import ToolRegistry
 from pluto.tools.spreadsheet import build_spreadsheet_tools
+from pluto.tools.system import build_system_tools
 
 log = get_logger("core.application")
 
@@ -132,6 +134,20 @@ class PlutoApplication:
             task_timeout_seconds=self.settings.task_timeout_seconds,
         )
 
+        # The conversational assistant the Chat view talks to. It calls the
+        # same registry as the orchestrator, so every tool call is still
+        # permission-checked and audited.
+        self.assistant_events = AssistantEvents()
+        self.assistant = Assistant(
+            self.claude,
+            self.registry,
+            self.permissions,
+            system_prompt=self.assistant_prompt,
+            approvals_repo=self.approvals,
+            events=self.assistant_events,
+            max_turns=self.settings.max_steps_per_task,
+        )
+
         self._lock = threading.RLock()
         self.audit.log(
             "application", "started",
@@ -144,6 +160,17 @@ class PlutoApplication:
         self.registry.register_all(build_file_tools(self.path_guard))
         self.registry.register_all(build_spreadsheet_tools(self.path_guard))
         self.registry.register_all(build_browser_tools(self.browser))
+        self.registry.register_all(
+            build_system_tools(
+                self.path_guard,
+                allowed_domains=lambda: self.domain_policy.domains,
+                grant_folder=lambda path, read_only: self.add_folder(
+                    path, read_only=read_only
+                ),
+                grant_domain=self.add_domain,
+                windows_available=IS_WINDOWS,
+            )
+        )
         self.registry.register_all(
             build_windows_tools(
                 self.application_policy,
@@ -184,6 +211,11 @@ class PlutoApplication:
                 )
             ),
         )
+
+    def assistant_prompt(self) -> str:
+        """System prompt for the chat assistant: the shared rules plus the
+        conversational operating instructions."""
+        return f"{self.system_prompt()}\n\n{ASSISTANT_PROMPT}"
 
     def set_autonomy_mode(self, mode: AutonomyMode) -> None:
         self.permissions.set_autonomy_mode(mode)

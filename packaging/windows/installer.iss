@@ -6,7 +6,7 @@
 ; Produces packaging\windows\Output\Pluto-Advance-0.5-Setup.exe
 
 #define AppName "Pluto Advance"
-#define AppVersion "0.5.0"
+#define AppVersion "0.5.1"
 #define AppPublisher "Pluto Advance Project"
 #define AppExeName "PlutoAdvance.exe"
 #define AppId "{{B4E7A2C1-9F3D-4A8E-B5C6-1D2E3F4A5B6C}"

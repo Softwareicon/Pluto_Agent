@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pluto-advance"
-version = "0.5.0"
+version = "0.5.1"
 description = "Pluto Advance 0.5 — Your Intelligent Digital Operator. A permission-controlled autonomous desktop agent for Windows."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"

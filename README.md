@@ -26,6 +26,7 @@ The full, itemised status is in **[docs/STATUS.md](docs/STATUS.md)**. Nothing in
 
 ## What it does
 
+- **Works like an operator, not a form.** Ask "mere Downloads me invoice hai?" and Pluto looks at your folders, searches, reads what it needs, and answers with the actual file, size and date. Ask it to check a site and it opens a visible browser window, reads the page and reports what is there. If it needs a folder or website you have not allowed, it asks in the chat and you click Approve.
 - **Plans before acting.** A request becomes a validated, dependency-ordered plan you can inspect.
 - **Asks before anything consequential.** Sending, publishing, buying, submitting, deleting, overwriting, installing and changing system settings *always* require your explicit confirmation — in every autonomy mode, however the request is phrased.
 - **Verifies instead of assuming.** A step is only "done" when Pluto has evidence: the file read back and compared, SHA-256 digests matched, row counts re-counted. A step that ran without proof is reported as *partial*, not complete.

@@ -16,6 +16,44 @@ See `docs/STATUS.md` for the itemised status.
 
 ---
 
+## [0.5.1] - 2026-12-12
+
+### Changed — the chat is now a real operator
+
+- **Conversational tool loop.** The Chat view talks to a new `Assistant`
+  (`pluto/agent/assistant.py`) built on Claude's native tool calling. Tool
+  results go back to the model, which decides the next step and finally
+  answers *from the results* — "invoice_march.pdf is in Downloads, 240 KB,
+  modified yesterday" — instead of a one-shot plan ending in "Done. 1 step
+  completed". The conversation is remembered across turns; "New chat" forgets it.
+- **Approvals inline in the chat.** When the permission engine stops an
+  action, an Approve / Deny card appears in the conversation and the loop
+  resumes with the decision. Decisions made in the Approvals view are honoured
+  too. Nothing runs without one.
+- **Pluto can ask for access instead of failing.** New tools
+  `permissions.request_folder` and `permissions.request_website` let the model
+  ask for a folder or site; both are always-confirm, so the user clicks Approve
+  in the chat and the grant happens only then. The model cannot widen its own
+  sandbox.
+- **Pluto knows the computer it is on.** New read-only tools `system.info`
+  (OS, user, drives, free space, allowed folders and sites) and
+  `system.user_folders` (Desktop, Documents, Downloads, … with item counts and
+  whether each is allowed) give "what's on my computer?" a real starting point.
+- Live activity in the chat: "Searching invoice…", "Opening seller.flipkart.com…",
+  with a ✓/✗ result per step.
+
+### Fixed
+- Every request failed with `unexpected keyword argument 'temperature'` on
+  current Anthropic SDKs; the parameter is no longer sent, and a test checks
+  the payload against the real SDK signature.
+- CI crashed at interpreter exit after every test passed (QApplication
+  teardown order); fixed, with `-X faulthandler` in CI.
+- Inno Setup rejected `installer.iss` because a Pascal line began with `#13#10`.
+
+### Unchanged
+- Every tool call still goes through `ToolRegistry.execute` → `PermissionEngine`.
+  The planner/orchestrator remain for the Tasks view.
+
 ## [0.5.0] - 2026-10-02
 
 First working build of the Pluto Advance agent.
@@ -92,5 +130,6 @@ Bugs found by the test suite, each of which would have shipped broken:
 - Security checks in the Windows tools ran after the platform check, so a
   policy violation reported the wrong reason.
 
-[Unreleased]: https://github.com/Softwareicon/Pluto_Agent/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Softwareicon/Pluto_Agent/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Softwareicon/Pluto_Agent/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Softwareicon/Pluto_Agent/releases/tag/v0.5.0

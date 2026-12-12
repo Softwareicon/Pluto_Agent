@@ -2,8 +2,8 @@
 # Windows version resource for Pluto Advance 0.5.
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(0, 5, 0, 0),
-    prodvers=(0, 5, 0, 0),
+    filevers=(0, 5, 1, 0),
+    prodvers=(0, 5, 1, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'Pluto Advance Project'),
           StringStruct('FileDescription', 'Pluto Advance - Your Intelligent Digital Operator'),
-          StringStruct('FileVersion', '0.5.0.0'),
+          StringStruct('FileVersion', '0.5.1.0'),
           StringStruct('InternalName', 'PlutoAdvance'),
           StringStruct('LegalCopyright', 'MIT License'),
           StringStruct('OriginalFilename', 'PlutoAdvance.exe'),
           StringStruct('ProductName', 'Pluto Advance 0.5'),
-          StringStruct('ProductVersion', '0.5.0.0'),
+          StringStruct('ProductVersion', '0.5.1.0'),
         ]
       )
     ]),
