@@ -184,10 +184,14 @@ class ClaudeClient:
         cancel_event: threading.Event | None = None,
     ) -> ModelResponse:
         """Send a request, retrying transient failures."""
+        # Note: ``temperature`` is deliberately not sent. Current Anthropic SDKs
+        # (1.17+) removed it from ``messages.create``; passing it raises
+        # ``unexpected keyword argument 'temperature'`` and every request
+        # fails. The setting is kept for configuration compatibility only.
+        del temperature
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens or self.max_tokens,
-            "temperature": temperature if temperature is not None else self.temperature,
             "messages": messages,
         }
         if system:
@@ -238,7 +242,6 @@ class ClaudeClient:
         payload: dict[str, Any] = {
             "model": self.model,
             "max_tokens": max_tokens or self.max_tokens,
-            "temperature": self.temperature,
             "messages": messages,
         }
         if system:

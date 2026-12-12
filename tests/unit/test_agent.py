@@ -252,6 +252,39 @@ class TestClaudeClient:
         assert response.text == "recovered"
         assert fake.messages.create.call_count == 2
 
+    def test_request_only_uses_parameters_the_real_sdk_accepts(
+        self, store: CredentialStore
+    ):
+        """Regression: the frozen app failed every request with
+        "Messages.create() got an unexpected keyword argument 'temperature'".
+        A mocked client accepts anything, so check the payload against the real
+        SDK's signature instead of trusting the mock."""
+        import inspect
+
+        anthropic = pytest.importorskip("anthropic")
+
+        store.set("sk-ant-test-123456")
+        client = ClaudeClient(credential_store=store, temperature=0.7)
+
+        good = MagicMock()
+        good.content = [MagicMock(type="text", text="ok")]
+        good.stop_reason = "end_turn"
+        good.model = "m"
+        good.usage = MagicMock(input_tokens=1, output_tokens=1,
+                               cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        fake = MagicMock()
+        fake.messages.create.return_value = good
+        client._client = fake
+
+        client.send([{"role": "user", "content": "hi"}], system="s", temperature=0.1)
+
+        sent = fake.messages.create.call_args.kwargs
+        accepted = inspect.signature(
+            anthropic.Anthropic(api_key="sk-ant-test").messages.create
+        ).parameters
+        unknown = set(sent) - set(accepted)
+        assert not unknown, f"payload uses parameters the SDK rejects: {unknown}"
+
     def test_rate_limit_exhausts_retries_then_raises(self, store: CredentialStore):
         store.set("sk-ant-test-123456")
         client = ClaudeClient(credential_store=store, max_retries=1)
