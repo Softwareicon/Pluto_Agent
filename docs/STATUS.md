@@ -209,21 +209,20 @@ iscc packaging\windows\installer.iss
 ## ❌ NOT DONE — requires your authorisation
 
 ### GitHub repository and release
-**Status:** The repository is prepared locally with full commit history. Nothing
-has been pushed.
+**Status:** Pushed to `github.com/Softwareicon/Pluto_Agent`; CI (`Tests`,
+`Windows build`) runs there. No release has been created yet.
 
-**Why:** the spec says not to push, publish a release, or change visibility
-without explicit authorisation. The `GH_TOKEN` in this environment is also
-invalid, so a push would fail regardless.
+**What was blocking CI:** every test passed, but the process crashed while the
+interpreter was shutting down (Linux exit 139, Windows exit 1) because the
+session-scoped `QApplication` was left to be garbage-collected at exit. The GUI
+fixtures now tear Qt down deterministically, and CI runs pytest with
+`-X faulthandler` so any future exit-time crash shows a traceback.
 
-**Exact next step:**
+**Exact next step:** once `Tests` is green on `main`, tag a release so the
+`Windows build` workflow produces and attaches the installer:
 ```bash
-gh auth login                                    # or set a valid GH_TOKEN
-gh repo create pluto-advance --private --source=. --remote=origin
-git push -u origin main
+git tag v0.5.0 && git push origin v0.5.0
 ```
-Keep it **private** until you have reviewed the code yourself. Replace `OWNER`
-in `pyproject.toml` and `CHANGELOG.md` with your GitHub username.
 
 ### Code signing
 **Status: NOT DONE.** No certificate is available.

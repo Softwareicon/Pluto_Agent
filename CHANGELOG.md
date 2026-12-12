@@ -92,5 +92,5 @@ Bugs found by the test suite, each of which would have shipped broken:
 - Security checks in the Windows tools ran after the platform check, so a
   policy violation reported the wrong reason.
 
-[Unreleased]: https://github.com/OWNER/pluto-advance/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/OWNER/pluto-advance/releases/tag/v0.5.0
+[Unreleased]: https://github.com/Softwareicon/Pluto_Agent/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Softwareicon/Pluto_Agent/releases/tag/v0.5.0

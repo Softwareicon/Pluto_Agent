@@ -43,7 +43,7 @@ jobs:
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -v
+        run: python -X faulthandler -m pytest -v
 
       - name: Verify the application starts
         run: pluto --check

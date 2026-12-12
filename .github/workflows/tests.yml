@@ -48,7 +48,9 @@ jobs:
       - name: Run tests
         env:
           QT_QPA_PLATFORM: offscreen
-        run: pytest -v --cov=src/pluto --cov-report=xml --cov-report=term
+        # -X faulthandler: if the interpreter ever crashes at exit again, the
+        # log shows where instead of a bare exit code.
+        run: python -X faulthandler -m pytest -v --cov=src/pluto --cov-report=xml --cov-report=term
 
       - name: Upload coverage
         if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'

@@ -20,6 +20,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 pytest.importorskip("PySide6", reason="PySide6 is not installed")
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication
 
 from pluto.core.application import PlutoApplication
@@ -42,6 +43,15 @@ pytestmark = pytest.mark.gui
 def qt_app() -> QApplication:
     app = QApplication.instance() or QApplication([])
     yield app
+    # Tear Qt down deterministically instead of leaving the QApplication to be
+    # garbage-collected at interpreter exit. On Python 3.11 that late, arbitrary
+    # destruction order crashes the process after every test has passed
+    # (exit 139 on Linux, exit 1 on Windows), which turned a green suite red.
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
+    shutdown = getattr(app, "shutdown", None)  # PySide6 >= 6.5
+    if shutdown is not None:
+        shutdown()
 
 
 @pytest.fixture()
@@ -65,6 +75,13 @@ def window(qt_app: QApplication, pluto_app: PlutoApplication) -> MainWindow:
     win = MainWindow(pluto_app)
     yield win
     win._timer.stop()
+    # Destroy the window while the QApplication is still alive, so no widget
+    # outlives the application object. deleteLater() rather than close():
+    # closeEvent() may open a modal "work in progress" dialog, which would
+    # block forever on the offscreen platform.
+    win.deleteLater()
+    qt_app.sendPostedEvents(None, QEvent.DeferredDelete)
+    qt_app.processEvents()
 
 
 # --------------------------------------------------------------------------
