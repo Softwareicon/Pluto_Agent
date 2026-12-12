@@ -455,3 +455,53 @@ class TestApplicationWiring:
         )
         app.shutdown()
         app.shutdown()  # must not raise
+
+
+# --------------------------------------------------------------------------
+# Chat: the assistant's approvals appear inline
+# --------------------------------------------------------------------------
+class TestChatApprovals:
+    def test_approval_request_renders_a_card_and_decision_reaches_the_assistant(
+        self, window: MainWindow, pluto_app, qt_app
+    ):
+        view = window.views["chat"]
+        request = ApprovalRequest(
+            action_kind="change_permissions",
+            tool_name="permissions.request_folder",
+            risk_level=RiskLevel.MEDIUM,
+            summary="permissions.request_folder(path=C:\\Users\\me\\Downloads)",
+        )
+        pluto_app.approvals.save(request)
+
+        # The assistant fires this from a worker thread; the view queues it and
+        # a timer renders it. Drive both halves directly.
+        pluto_app.assistant_events.on_approval_needed(request)
+        view._drain_events()
+
+        card = view._approval_cards[request.id]
+        assert card.approve_button.isEnabled()
+
+        card.approve_button.click()
+        stored = pluto_app.approvals.get(request.id)
+        assert stored is not None and stored.is_approved
+        assert not card.approve_button.isEnabled()
+
+    def test_activity_lines_show_what_pluto_is_doing(self, window: MainWindow, pluto_app):
+        view = window.views["chat"]
+        pluto_app.assistant_events.on_status("Thinking…")
+        pluto_app.assistant_events.on_tool_started("file.search", {"query": "invoice"})
+        pluto_app.assistant_events.on_tool_finished("file.search", True, "2 match(es)")
+        view._drain_events()
+        text = view._activity.text()
+        assert "Searching invoice" in text
+        assert "2 match(es)" in text
+
+    def test_new_chat_clears_transcript_and_assistant(self, window: MainWindow, pluto_app):
+        view = window.views["chat"]
+        before = view.transcript.count()
+        view._add_message("You", "hello", tone="user")
+        assert view.transcript.count() == before + 1
+        view._new_chat()
+        # Greeting only, plus the stretch item.
+        assert view.transcript.count() == 2
+        assert pluto_app.assistant.history == []
