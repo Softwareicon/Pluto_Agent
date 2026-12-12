@@ -1,12 +1,18 @@
 """Chat view — the main way in.
 
-Sends a request, shows the plan, and reports what actually happened. Planning
-and execution run off the GUI thread so the window, and the Emergency Stop,
-stay responsive.
+Talks to :class:`~pluto.agent.assistant.Assistant`: the user asks, Pluto uses
+tools, the results come back to Pluto, and Pluto answers with what it found or
+did. Approvals appear inline as Approve / Deny cards, so the user never has to
+leave the conversation to let Pluto continue.
+
+Everything slow runs off the GUI thread. The assistant's callbacks arrive on a
+worker thread and are queued; a timer renders them on the GUI thread, so the
+window and the Emergency Stop stay responsive throughout.
 """
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -22,19 +28,59 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from pluto.agent.assistant import AssistantReply
 from pluto.core.application import PlutoApplication
-from pluto.core.constants import AutonomyMode, TaskStatus
+from pluto.core.constants import AutonomyMode
 from pluto.core.logging_config import get_logger
-from pluto.core.models import Task
+from pluto.core.models import ApprovalRequest
 from pluto.ui.theme import Palette
 from pluto.ui.widgets.common import (
+    ApprovalCard,
     Card,
     PageHeader,
-    TaskProgressCard,
     run_in_background,
 )
 
 log = get_logger("ui.chat")
+
+#: Friendly labels for the activity line, by tool name prefix.
+_TOOL_VERBS: dict[str, str] = {
+    "file.search": "Searching",
+    "file.list": "Listing",
+    "file.read": "Reading",
+    "file.info": "Inspecting",
+    "file.write": "Writing",
+    "file.copy": "Copying",
+    "file.move": "Moving",
+    "file.create_folder": "Creating folder",
+    "file.organize": "Organising",
+    "sheet.": "Working on spreadsheet",
+    "browser.navigate": "Opening",
+    "browser.extract": "Reading page",
+    "browser.click": "Clicking",
+    "browser.fill": "Filling in",
+    "browser.submit": "Submitting",
+    "windows.": "Working on the desktop",
+    "system.": "Checking this computer",
+    "permissions.": "Asking for access",
+}
+
+
+def _activity_text(name: str, arguments: dict[str, Any]) -> str:
+    verb = "Running"
+    for prefix, label in _TOOL_VERBS.items():
+        if name.startswith(prefix):
+            verb = label
+            break
+    target = ""
+    for key in ("query", "url", "path", "folder", "domain", "selector", "title"):
+        value = arguments.get(key)
+        if value:
+            target = str(value)
+            break
+    if len(target) > 70:
+        target = target[:67] + "…"
+    return f"{verb} {target}".strip() + "…"
 
 
 class MessageBubble(Card):
@@ -50,6 +96,7 @@ class MessageBubble(Card):
             "error": palette.danger,
             "warning": palette.warning,
             "neutral": palette.text_muted,
+            "activity": palette.text_muted,
         }.get(tone, palette.text_muted)
 
         header = QLabel(author)
@@ -61,6 +108,8 @@ class MessageBubble(Card):
         self.body_label.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
+        if tone == "activity":
+            self.body_label.setStyleSheet(f"color: {palette.text_muted}; font-size: 12px;")
         self.add(self.body_label)
 
     def append_text(self, text: str) -> None:
@@ -68,6 +117,9 @@ class MessageBubble(Card):
 
     def set_text(self, text: str) -> None:
         self.body_label.setText(text)
+
+    def text(self) -> str:
+        return self.body_label.text()
 
 
 class PromptBox(QPlainTextEdit):
@@ -94,9 +146,12 @@ class ChatView(QWidget):
         self.app = app
         self.palette_colours = palette
         self._busy = False
-        self._current_task: Task | None = None
-        self._task_card: TaskProgressCard | None = None
-        self._pending_messages: list[tuple[str, str, str]] = []
+        self._cancel_event: threading.Event | None = None
+        self._pending_events: list[tuple[str, tuple[Any, ...]]] = []
+        self._pending_lock = threading.Lock()
+        self._activity: MessageBubble | None = None
+        self._activity_lines: list[str] = []
+        self._approval_cards: dict[str, ApprovalCard] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -104,8 +159,8 @@ class ChatView(QWidget):
 
         self.header = PageHeader(
             "Chat",
-            "Ask in English, Hindi or Hinglish. Pluto plans first, asks before "
-            "anything consequential, then reports what it actually did.",
+            "Ask in English, Hindi or Hinglish. Pluto looks, acts, asks before "
+            "anything consequential, and answers with what it actually found.",
         )
         layout.addWidget(self.header)
 
@@ -123,13 +178,15 @@ class ChatView(QWidget):
 
         layout.addLayout(self._build_composer())
 
-        # Drain messages queued from worker threads on the GUI thread.
+        # Assistant callbacks arrive on a worker thread; render them here.
+        self._wire_assistant_events()
         self._drain_timer = QTimer(self)
-        self._drain_timer.timeout.connect(self._drain_messages)
-        self._drain_timer.start(250)
+        self._drain_timer.timeout.connect(self._drain_events)
+        self._drain_timer.start(150)
 
         self._greet()
 
+    # -- construction -----------------------------------------------------
     def _build_composer(self) -> QVBoxLayout:
         wrapper = QVBoxLayout()
         wrapper.setSpacing(8)
@@ -152,7 +209,12 @@ class ChatView(QWidget):
         controls.addWidget(self.mode_box)
         controls.addStretch(1)
 
-        self.cancel_button = QPushButton("Cancel task")
+        self.new_chat_button = QPushButton("New chat")
+        self.new_chat_button.setToolTip("Forget this conversation and start again")
+        self.new_chat_button.clicked.connect(self._new_chat)
+        controls.addWidget(self.new_chat_button)
+
+        self.cancel_button = QPushButton("Stop")
         self.cancel_button.setEnabled(False)
         self.cancel_button.clicked.connect(self._cancel_current)
         controls.addWidget(self.cancel_button)
@@ -177,12 +239,28 @@ class ChatView(QWidget):
         wrapper.addLayout(composer)
         return wrapper
 
+    def _wire_assistant_events(self) -> None:
+        events = self.app.assistant_events
+        events.on_status = lambda text: self._queue("status", text)
+        events.on_tool_started = lambda name, args: self._queue("tool_started", name, args)
+        events.on_tool_finished = (
+            lambda name, ok, summary: self._queue("tool_finished", name, ok, summary)
+        )
+        events.on_approval_needed = lambda request: self._queue("approval", request)
+        events.on_approval_resolved = (
+            lambda request, approved: self._queue("approval_resolved", request, approved)
+        )
+
     # -- transcript -------------------------------------------------------
     def _add_message(self, author: str, text: str, tone: str = "neutral") -> MessageBubble:
         bubble = MessageBubble(author, text, self.palette_colours, tone=tone)
         self.transcript.insertWidget(self.transcript.count() - 1, bubble)
         QTimer.singleShot(40, self._scroll_to_bottom)
         return bubble
+
+    def _add_widget(self, widget: QWidget) -> None:
+        self.transcript.insertWidget(self.transcript.count() - 1, widget)
+        QTimer.singleShot(40, self._scroll_to_bottom)
 
     def _scroll_to_bottom(self) -> None:
         bar = self.scroll.verticalScrollBar()
@@ -203,26 +281,118 @@ class ChatView(QWidget):
         if not folders:
             self._add_message(
                 "Pluto",
-                "Ready. I have no approved folders yet, so I cannot touch files "
-                "until you add one under Permissions. Ask me anything meanwhile.",
+                "Ready. No folders are allowed yet — when you ask me to look at "
+                "your files, I will ask you to allow the folder right here in "
+                "the chat. Try: \"what's in my Downloads?\"",
                 tone="neutral",
             )
         else:
             self._add_message(
                 "Pluto",
-                f"Ready. I can work in {len(folders)} approved folder(s). "
-                f"Tell me what you need.",
+                f"Ready. I can work in {len(folders)} allowed folder(s), and I "
+                f"will ask here if I need another. Tell me what you need.",
                 tone="neutral",
             )
 
     def queue_system_message(self, text: str) -> None:
         """Thread-safe: queued here, rendered by the GUI timer."""
-        self._pending_messages.append(("Pluto", text, "neutral"))
+        self._queue("message", "Pluto", text, "neutral")
 
-    def _drain_messages(self) -> None:
-        while self._pending_messages:
-            author, text, tone = self._pending_messages.pop(0)
+    # -- worker → GUI hand-off --------------------------------------------
+    def _queue(self, kind: str, *args: Any) -> None:
+        with self._pending_lock:
+            self._pending_events.append((kind, args))
+
+    def _drain_events(self) -> None:
+        with self._pending_lock:
+            events = self._pending_events
+            self._pending_events = []
+        for kind, args in events:
+            try:
+                self._render_event(kind, *args)
+            except Exception as exc:  # pragma: no cover - never kill the timer
+                log.warning("Chat event %s failed to render: %s", kind, exc)
+
+    def _render_event(self, kind: str, *args: Any) -> None:
+        if kind == "message":
+            author, text, tone = args
             self._add_message(author, text, tone)
+        elif kind == "status":
+            self._set_activity_status(str(args[0]))
+        elif kind == "tool_started":
+            name, arguments = args
+            self._append_activity("• " + _activity_text(name, arguments))
+        elif kind == "tool_finished":
+            name, ok, summary = args
+            mark = "✓" if ok else "✗"
+            text = str(summary or "")
+            if len(text) > 110:
+                text = text[:107] + "…"
+            self._replace_last_activity(f"{mark} {text}" if text else mark)
+        elif kind == "approval":
+            self._show_approval(args[0])
+        elif kind == "approval_resolved":
+            request, approved = args
+            card = self._approval_cards.get(request.id)
+            if card is not None:
+                card.set_resolved("Approved" if approved else "Denied")
+
+    # -- activity line ----------------------------------------------------
+    def _ensure_activity(self) -> MessageBubble:
+        if self._activity is None:
+            self._activity = self._add_message("Pluto is working", "", tone="activity")
+            self._activity_lines = []
+        return self._activity
+
+    def _set_activity_status(self, status: str) -> None:
+        bubble = self._ensure_activity()
+        lines = [line for line in self._activity_lines if not line.startswith("⏳")]
+        lines.append(f"⏳ {status}")
+        self._activity_lines = lines
+        bubble.set_text("\n".join(lines))
+
+    def _append_activity(self, line: str) -> None:
+        bubble = self._ensure_activity()
+        self._activity_lines = [
+            item for item in self._activity_lines if not item.startswith("⏳")
+        ]
+        self._activity_lines.append(line)
+        bubble.set_text("\n".join(self._activity_lines))
+
+    def _replace_last_activity(self, line: str) -> None:
+        bubble = self._ensure_activity()
+        lines = [item for item in self._activity_lines if not item.startswith("⏳")]
+        if lines and lines[-1].startswith("• "):
+            lines[-1] = lines[-1][2:].rstrip("…") + "  " + line
+        else:
+            lines.append(line)
+        self._activity_lines = lines
+        bubble.set_text("\n".join(lines))
+
+    def _close_activity(self) -> None:
+        if self._activity is not None:
+            lines = [item for item in self._activity_lines if not item.startswith("⏳")]
+            if lines:
+                self._activity.set_text("\n".join(lines))
+            else:
+                self._activity.setParent(None)
+                self._activity.deleteLater()
+        self._activity = None
+        self._activity_lines = []
+
+    # -- approvals --------------------------------------------------------
+    def _show_approval(self, request: ApprovalRequest) -> None:
+        card = ApprovalCard(request, self.palette_colours)
+        card.approved.connect(lambda rid: self._decide(rid, True))
+        card.denied.connect(lambda rid: self._decide(rid, False))
+        self._approval_cards[request.id] = card
+        self._add_widget(card)
+
+    def _decide(self, approval_id: str, approved: bool) -> None:
+        card = self._approval_cards.get(approval_id)
+        if card is not None:
+            card.set_resolved("Approved" if approved else "Denied")
+        self.app.assistant.resolve_approval(approval_id, approved)
 
     # -- sending ----------------------------------------------------------
     def _submit(self) -> None:
@@ -249,99 +419,39 @@ class ChatView(QWidget):
         self.prompt.clear()
         self._add_message("You", request, tone="user")
         self._set_busy(True)
-        self._add_message("Pluto", "Working out a plan…", tone="neutral")
+        self._cancel_event = threading.Event()
 
         run_in_background(
-            self._plan_and_run,
+            self._ask,
             request,
+            self._cancel_event,
             on_success=self._on_finished,
             on_error=self._on_error,
         )
 
-    def _plan_and_run(self, request: str) -> dict[str, Any]:
+    def _ask(self, request: str, cancel_event: threading.Event) -> AssistantReply:
         """Runs on a worker thread. Touches no widgets."""
-        result = self.app.planner.plan(
-            request,
-            system_prompt=self.app.system_prompt(),
-            autonomy_mode=self.app.permissions.autonomy_mode,
-            cancel_event=self.app.emergency_stop.event,
-        )
-
-        if result.needs_clarification:
-            return {"kind": "clarification", "question": result.clarification_needed}
-
-        task = result.task
-        assert task is not None
-        self.app.tasks.save(task)
-        self._current_task = task
-
-        report = self.app.orchestrator.execute(task)
-        return {
-            "kind": "report",
-            "task": task,
-            "report": report,
-            "corrections": result.corrections,
-        }
+        return self.app.assistant.ask(request, cancel_event=cancel_event)
 
     # -- results ----------------------------------------------------------
-    def _on_finished(self, payload: dict[str, Any]) -> None:
+    def _on_finished(self, reply: AssistantReply) -> None:
+        self._drain_events()
+        self._close_activity()
         self._set_busy(False)
 
-        if payload["kind"] == "clarification":
-            self._add_message("Pluto", payload["question"], tone="warning")
-            return
+        tone = "pluto"
+        if reply.cancelled or reply.hit_turn_limit or (reply.tool_calls and all(not c.success for c in reply.tool_calls)):
+            tone = "warning"
 
-        task: Task = payload["task"]
-        report = payload["report"]
-
-        if payload.get("corrections"):
-            self._add_message(
-                "Pluto",
-                "I adjusted the plan before running it:\n• "
-                + "\n• ".join(payload["corrections"]),
-                tone="warning",
-            )
-
-        if self._task_card is None:
-            self._task_card = TaskProgressCard(task, self.palette_colours)
-            self.transcript.insertWidget(self.transcript.count() - 1, self._task_card)
-        self._task_card.refresh(task)
-        self._task_card = None
-
-        tone = {
-            TaskStatus.COMPLETED: "pluto",
-            TaskStatus.PARTIAL: "warning",
-            TaskStatus.FAILED: "error",
-            TaskStatus.CANCELLED: "warning",
-            TaskStatus.AWAITING_APPROVAL: "warning",
-        }.get(task.status, "neutral")
-
-        self._add_message("Pluto", self._describe(task, report), tone=tone)
+        self._add_message("Pluto", reply.text or "(no reply)", tone=tone)
         QTimer.singleShot(60, self._scroll_to_bottom)
 
-    @staticmethod
-    def _describe(task: Task, report: Any) -> str:
-        """Plain-language outcome. Never claims more than the report supports."""
-        if task.status == TaskStatus.AWAITING_APPROVAL:
-            return (
-                "I have paused — some steps need your approval before I can run "
-                "them. Open the Approvals view to decide."
-            )
-        if task.status == TaskStatus.CANCELLED:
-            return "Stopped. " + report.summary_line()
-        if task.status == TaskStatus.COMPLETED:
-            return "Done. " + report.summary_line()
-        if task.status == TaskStatus.PARTIAL:
-            return (
-                "Partly done — I want to be accurate about this rather than say "
-                "it all worked.\n" + report.summary_line()
-            )
-        return "That did not work. " + report.summary_line()
-
     def _on_error(self, message: str, exc: Exception) -> None:
+        self._drain_events()
+        self._close_activity()
         self._set_busy(False)
         self._add_message("Pluto", message, tone="error")
-        log.warning("Chat task failed: %s", exc)
+        log.warning("Chat turn failed: %s", exc)
 
     # -- state ------------------------------------------------------------
     def _set_busy(self, busy: bool) -> None:
@@ -350,11 +460,28 @@ class ChatView(QWidget):
         self.send_button.setText("Working…" if busy else "Send")
         self.prompt.setReadOnly(busy)
         self.cancel_button.setEnabled(busy)
+        self.new_chat_button.setEnabled(not busy)
 
     def _cancel_current(self) -> None:
-        if self._current_task is not None:
-            self.app.orchestrator.cancel(self._current_task.id)
-            self._add_message("Pluto", "Cancelling…", tone="warning")
+        if self._cancel_event is not None:
+            self._cancel_event.set()
+            self._add_message("Pluto", "Stopping…", tone="warning")
+
+    def _new_chat(self) -> None:
+        if self._busy:
+            return
+        self.app.assistant.reset()
+        # Clear the transcript except the trailing stretch.
+        while self.transcript.count() > 1:
+            item = self.transcript.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.setParent(None)
+                widget.deleteLater()
+        self._approval_cards.clear()
+        self._activity = None
+        self._activity_lines = []
+        self._greet()
 
     def _on_mode_changed(self, index: int) -> None:
         # Qt returns str-subclass enums as plain strings, so an isinstance check
